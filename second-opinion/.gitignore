@@ -1,6 +1,10 @@
+.env
+.env.*
+!.env.example
 backend/.env
 node_modules/
 __pycache__/
+.pytest_cache/
 dist/
 .venv/
 .vercel/
