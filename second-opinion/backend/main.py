@@ -193,7 +193,9 @@ def _check_rate_limit(request: Request) -> None:
     client_ip = _client_ip(request)
 
     with _rate_limit_lock:
-        stale_before = now - RATE_LIMIT_DAY_SECONDS
+        # Keep only as much history as the enabled limits need.
+        retention = RATE_LIMIT_DAY_SECONDS if day_limit else RATE_LIMIT_WINDOW_SECONDS
+        stale_before = now - retention
         stale_clients = [
             ip
             for ip, timestamps in _rate_limit_entries.items()

@@ -165,3 +165,17 @@ def test_import_main_succeeds_without_api_key():
     )
 
     assert completed.returncode == 0, completed.stderr
+
+
+def test_minute_only_limit_keeps_only_a_minute_of_history(client, fake_client, monkeypatch):
+    fake_client()
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "5")
+    monkeypatch.setenv("RATE_LIMIT_PER_DAY", "0")
+    clock = [1000.0]
+    monkeypatch.setattr(main.time, "monotonic", lambda: clock[0])
+
+    for _ in range(3):
+        assert client.post("/api/analyze", json={"text": "Oil change $80"}).status_code == 200
+        clock[0] += 61
+
+    assert all(len(timestamps) <= 1 for timestamps in main._rate_limit_entries.values())
