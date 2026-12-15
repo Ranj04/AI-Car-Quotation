@@ -56,7 +56,7 @@ npm run setup                            # creates .venv, installs backend + fro
 cp backend/.env.example backend/.env     # then paste your GEMINI_API_KEY into it
 ```
 
-`npm run setup` needs Python 3 and Node 20.19+ (or 22.12+). The backend deps go into
+`npm run setup` and `npm run dev` need Python 3 and Node 22.12+. The backend deps go into
 `second-opinion/.venv`, which `npm run dev` and `npm test` use.
 
 Get a free Gemini API key at https://aistudio.google.com → "Get API key".
