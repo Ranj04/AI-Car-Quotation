@@ -1,18 +1,44 @@
 import base64
+import binascii
+import collections
 import json
+import logging
+import math
 import os
+import threading
+import time
 from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel
 
 load_dotenv()
 
 MODEL = "gemini-2.5-flash"
+MAX_TEXT_CHARS = 20_000
+MAX_FILE_BYTES = 4 * 1024 * 1024
+MAX_BASE64_CHARS = 4 * math.ceil(MAX_FILE_BYTES / 3)
+ALLOWED_MEDIA_TYPES = {
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/heic",
+    "image/heif",
+    "application/pdf",
+}
+DEFAULT_RATE_LIMIT_PER_MINUTE = 10
+DEFAULT_RATE_LIMIT_PER_DAY = 100
+RATE_LIMIT_WINDOW_SECONDS = 60
+RATE_LIMIT_DAY_SECONDS = 24 * 60 * 60
+MAX_RATE_LIMIT_CLIENTS = 10_000
+MAX_LOGGED_MODEL_OUTPUT_CHARS = 2_000
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Second Opinion")
 
@@ -24,7 +50,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
+_client = None
+_client_lock = threading.Lock()
+
+# Ordered by most recent request so stale or excess clients can be discarded.
+_rate_limit_entries = collections.OrderedDict()
+_rate_limit_lock = threading.Lock()
 
 # Assume regional labor rate $100-$180/hr.
 REFERENCE_TABLE = [
@@ -114,7 +145,134 @@ def strip_fences(raw: str) -> str:
     return s.strip()
 
 
-def build_contents(req: AnalyzeRequest):
+def get_gemini_client():
+    """Create the Gemini client on first use, never while importing this module."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Server is not configured")
+
+    global _client
+    if _client is None:
+        with _client_lock:
+            if _client is None:
+                try:
+                    _client = genai.Client(api_key=api_key)
+                except Exception:
+                    logger.exception("Failed to create Gemini client")
+                    raise HTTPException(status_code=503, detail="Server is not configured")
+    return _client
+
+
+def reset_rate_limiter():
+    """Clear rate-limit state, primarily to keep tests independent."""
+    with _rate_limit_lock:
+        _rate_limit_entries.clear()
+
+
+def _read_rate_limit(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.environ.get(name, str(default))))
+    except ValueError:
+        logger.warning("Invalid %s value; using default", name)
+        return default
+
+
+def _client_ip(request: Request) -> str:
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        return forwarded_for.split(",", 1)[0].strip() or "unknown"
+    return request.client.host if request.client else "unknown"
+
+
+def _check_rate_limit(request: Request) -> None:
+    minute_limit = _read_rate_limit("RATE_LIMIT_PER_MINUTE", DEFAULT_RATE_LIMIT_PER_MINUTE)
+    day_limit = _read_rate_limit("RATE_LIMIT_PER_DAY", DEFAULT_RATE_LIMIT_PER_DAY)
+    if minute_limit == 0 and day_limit == 0:
+        return
+
+    now = time.monotonic()
+    client_ip = _client_ip(request)
+
+    with _rate_limit_lock:
+        stale_before = now - RATE_LIMIT_DAY_SECONDS
+        stale_clients = [
+            ip
+            for ip, timestamps in _rate_limit_entries.items()
+            if not timestamps or timestamps[-1] <= stale_before
+        ]
+        for ip in stale_clients:
+            del _rate_limit_entries[ip]
+
+        timestamps = _rate_limit_entries.get(client_ip)
+        if timestamps is None:
+            timestamps = collections.deque()
+            _rate_limit_entries[client_ip] = timestamps
+        else:
+            _rate_limit_entries.move_to_end(client_ip)
+
+        while timestamps and timestamps[0] <= stale_before:
+            timestamps.popleft()
+
+        retry_after = 0
+        if day_limit and len(timestamps) >= day_limit:
+            retry_after = max(retry_after, math.ceil(timestamps[0] + RATE_LIMIT_DAY_SECONDS - now))
+
+        if minute_limit:
+            minute_before = now - RATE_LIMIT_WINDOW_SECONDS
+            minute_timestamps = [timestamp for timestamp in timestamps if timestamp > minute_before]
+            if len(minute_timestamps) >= minute_limit:
+                retry_after = max(
+                    retry_after,
+                    math.ceil(minute_timestamps[0] + RATE_LIMIT_WINDOW_SECONDS - now),
+                )
+
+        if retry_after:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Please try again later.",
+                headers={"Retry-After": str(max(1, retry_after))},
+            )
+
+        timestamps.append(now)
+        while len(_rate_limit_entries) > MAX_RATE_LIMIT_CLIENTS:
+            _rate_limit_entries.popitem(last=False)
+
+
+def _file_blob(req: AnalyzeRequest) -> Optional[str]:
+    if req.file_base64 is not None:
+        return req.file_base64
+    return req.image_base64
+
+
+def _validate_and_decode(req: AnalyzeRequest) -> Optional[bytes]:
+    if req.text is not None and len(req.text) > MAX_TEXT_CHARS:
+        raise HTTPException(status_code=413, detail="Text is too large.")
+
+    blob = _file_blob(req)
+    if blob is None:
+        if not req.text:
+            raise HTTPException(status_code=400, detail="Provide 'text', or a file via 'file_base64'.")
+        return None
+
+    mime = req.media_type or "image/jpeg"
+    if mime not in ALLOWED_MEDIA_TYPES:
+        raise HTTPException(status_code=400, detail="Unsupported file type.")
+    if len(blob) > MAX_BASE64_CHARS:
+        raise HTTPException(status_code=413, detail="File is too large.")
+
+    try:
+        decoded = base64.b64decode(blob, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=400, detail="File data is not valid base64.")
+
+    if not decoded:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+    if len(decoded) > MAX_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="File is too large.")
+    return decoded
+
+
+def build_contents(req: AnalyzeRequest, decoded_file: Optional[bytes] = None):
     table_str = json.dumps(REFERENCE_TABLE, indent=2, ensure_ascii=False)
     instructions = (
         "Analyze the following car repair quote against the reference table.\n\n"
@@ -122,12 +280,11 @@ def build_contents(req: AnalyzeRequest):
         f"{table_str}\n\n"
     )
 
-    blob = req.file_base64 or req.image_base64
-    if blob:
+    if decoded_file is not None:
         mime = req.media_type or "image/jpeg"
         kind = "PDF document" if mime == "application/pdf" else "image"
         file_part = types.Part.from_bytes(
-            data=base64.b64decode(blob),
+            data=decoded_file,
             mime_type=mime,
         )
         return [
@@ -139,20 +296,33 @@ def build_contents(req: AnalyzeRequest):
 
 
 @app.post("/api/analyze")
-def analyze(req: AnalyzeRequest):
-    if not req.text and not req.file_base64 and not req.image_base64:
-        raise HTTPException(status_code=400, detail="Provide 'text', or a file via 'file_base64'.")
+def analyze(request: Request, req: Optional[AnalyzeRequest] = None):
+    req = req or AnalyzeRequest()
+    decoded_file = _validate_and_decode(req)
+    _check_rate_limit(request)
+    client = get_gemini_client()
 
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=build_contents(req),
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_PROMPT,
-            max_output_tokens=4096,
-            response_mime_type="application/json",
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
-        ),
-    )
+    try:
+        response = client.models.generate_content(
+            model=MODEL,
+            contents=build_contents(req, decoded_file),
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_PROMPT,
+                max_output_tokens=4096,
+                response_mime_type="application/json",
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            ),
+        )
+    except genai_errors.APIError as exc:
+        logger.exception("Gemini API request failed")
+        if exc.code == 429:
+            raise HTTPException(status_code=503, detail="Service is busy. Please try again later.")
+        raise HTTPException(status_code=502, detail="Upstream service failed.")
+    except Exception as exc:
+        logger.exception("Unexpected Gemini request failure")
+        if getattr(exc, "code", None) == 429 or getattr(exc, "status_code", None) == 429:
+            raise HTTPException(status_code=503, detail="Service is busy. Please try again later.")
+        raise HTTPException(status_code=502, detail="Upstream service failed.")
 
     raw = response.text or ""
     cleaned = strip_fences(raw)
@@ -160,4 +330,5 @@ def analyze(req: AnalyzeRequest):
     try:
         return json.loads(cleaned)
     except json.JSONDecodeError:
-        raise HTTPException(status_code=500, detail=f"Model did not return valid JSON:\n{raw}")
+        logger.error("Gemini returned invalid JSON: %s", raw[:MAX_LOGGED_MODEL_OUTPUT_CHARS])
+        raise HTTPException(status_code=502, detail="Upstream service returned an invalid response.")
