@@ -14,6 +14,32 @@ import {
 } from "lucide-react";
 
 const API_URL = "/api/analyze";
+const MAX_FILE_BYTES = 3 * 1024 * 1024;
+const ALLOWED_FILE_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/heic",
+  "image/heif",
+  "application/pdf",
+]);
+
+function mediaTypeForFile(file) {
+  if (ALLOWED_FILE_TYPES.has(file.type)) return file.type;
+  if (file.type) return null;
+
+  const extensionTypes = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".heic": "image/heic",
+    ".heif": "image/heif",
+    ".pdf": "application/pdf",
+  };
+  const extension = file.name.toLowerCase().match(/\.[^.]+$/)?.[0];
+  return extensionTypes[extension] || null;
+}
 
 const SAMPLES = [
   {
@@ -66,12 +92,26 @@ export default function App() {
   function onFileChange(e) {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
+    e.target.value = "";
+
+    if (file.size > MAX_FILE_BYTES) {
+      setError("That file is over 3 MB. Please choose a smaller photo or PDF.");
+      return;
+    }
+
+    const mediaType = mediaTypeForFile(file);
+    if (!mediaType) {
+      setError("Please choose a JPEG, PNG, WebP, HEIC, HEIF, or PDF file.");
+      return;
+    }
+
+    setError("");
     const reader = new FileReader();
     reader.onload = () => {
       const base64 = String(reader.result).split(",")[1];
-      const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
-      runAnalyze({ file_base64: base64, media_type: isPdf ? "application/pdf" : file.type || "image/jpeg" });
+      runAnalyze({ file_base64: base64, media_type: mediaType });
     };
+    reader.onerror = () => setError("That file could not be read. Please try another file.");
     reader.readAsDataURL(file);
   }
 
@@ -86,8 +126,21 @@ export default function App() {
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
-        const detail = await res.text();
-        throw new Error(detail || `Request failed (${res.status})`);
+        let detail = "";
+        try {
+          const errorData = await res.json();
+          if (typeof errorData.detail === "string") detail = errorData.detail;
+        } catch {
+          // The fallback below handles non-JSON error responses.
+        }
+
+        if (res.status === 413) {
+          throw new Error("That quote is too large to analyze. Please shorten it or choose a smaller file.");
+        }
+        if (res.status === 429) {
+          throw new Error("Too many requests right now. Please wait a moment and try again.");
+        }
+        throw new Error(detail || `Request failed (${res.status}).`);
       }
       const data = await res.json();
       setResult(data);
