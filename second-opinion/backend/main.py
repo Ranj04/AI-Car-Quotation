@@ -241,9 +241,9 @@ def _check_rate_limit(request: Request) -> None:
 
 
 def _file_blob(req: AnalyzeRequest) -> Optional[str]:
-    if req.file_base64 is not None:
-        return req.file_base64
-    return req.image_base64
+    # Prefer a non-empty file_base64; fall back to the legacy image_base64 field.
+    # Empty strings count as "no file", as they did before input validation.
+    return req.file_base64 or req.image_base64 or None
 
 
 def _validate_and_decode(req: AnalyzeRequest) -> Optional[bytes]:

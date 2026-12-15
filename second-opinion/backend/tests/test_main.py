@@ -182,3 +182,16 @@ def test_minute_only_limit_keeps_only_a_minute_of_history(client, fake_client, m
         clock[0] += 61
 
     assert all(len(timestamps) <= 1 for timestamps in main._rate_limit_entries.values())
+
+
+def test_empty_file_base64_falls_back_to_legacy_image_base64(client, fake_client):
+    fake = fake_client()
+    encoded = base64.b64encode(b"fake image bytes").decode()
+
+    response = client.post(
+        "/api/analyze",
+        json={"file_base64": "", "image_base64": encoded, "media_type": "image/png"},
+    )
+
+    assert response.status_code == 200
+    assert len(fake.calls) == 1
