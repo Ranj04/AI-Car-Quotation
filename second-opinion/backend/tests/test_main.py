@@ -117,7 +117,8 @@ def test_invalid_model_json_returns_sanitized_502(client, fake_client, caplog):
 
     assert response.status_code == 502
     assert raw_output not in response.text
-    assert raw_output in caplog.text
+    assert raw_output not in caplog.text
+    assert "invalid JSON" in caplog.text
 
 
 @pytest.mark.parametrize(

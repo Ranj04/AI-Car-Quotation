@@ -36,7 +36,6 @@ DEFAULT_RATE_LIMIT_PER_DAY = 100
 RATE_LIMIT_WINDOW_SECONDS = 60
 RATE_LIMIT_DAY_SECONDS = 24 * 60 * 60
 MAX_RATE_LIMIT_CLIENTS = 10_000
-MAX_LOGGED_MODEL_OUTPUT_CHARS = 2_000
 
 logger = logging.getLogger(__name__)
 
@@ -330,5 +329,6 @@ def analyze(request: Request, req: Optional[AnalyzeRequest] = None):
     try:
         return json.loads(cleaned)
     except json.JSONDecodeError:
-        logger.error("Gemini returned invalid JSON: %s", raw[:MAX_LOGGED_MODEL_OUTPUT_CHARS])
+        # Log only the size: the raw output can echo personal data from the quote.
+        logger.error("Gemini returned invalid JSON (%d chars)", len(raw))
         raise HTTPException(status_code=502, detail="Upstream service returned an invalid response.")
