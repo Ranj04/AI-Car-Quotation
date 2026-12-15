@@ -9,6 +9,6 @@
     "test": "cd backend && ../.venv/bin/python -m pytest -q"
   },
   "devDependencies": {
-    "concurrently": "^9.1.0"
+    "concurrently": "^10.1.0"
   }
 }
