@@ -20,6 +20,7 @@ production / on Vercel.
 ---
 
 ## Issue 1 — Frontend hardcodes the localhost backend URL (functional; breaks in prod)
+- **Status:** resolved in `831301c` ("Fix wiring, deploy to Vercel, restyle UI").
 - **Broken:** `frontend/src/App.jsx` line 3: `const API_URL = "http://localhost:8000/analyze";`
   The deployed site would call `http://localhost:8000` *from the visitor's browser*, which
   has no such server → every analysis fails (connection refused / mixed-content).
@@ -29,6 +30,7 @@ production / on Vercel.
   and add a Vite dev proxy so `npm run dev` still reaches the local backend.
 
 ## Issue 2 — No Vercel deployment wiring (blocks deploy)
+- **Status:** resolved in `831301c` ("Fix wiring, deploy to Vercel, restyle UI").
 - **Broken:** there is no serverless entrypoint, no `vercel.json`, and no `requirements.txt`
   in the location Vercel reads. Nothing is deployable as a Vercel project.
 - **Reproduced:** repo has only `backend/` + `frontend/`; no `api/`, no `vercel.json`,
@@ -39,6 +41,7 @@ production / on Vercel.
   3.12, which runs this code fine.
 
 ## Issue 3 — Backend route won't match the path Vercel delivers (coupled to 1 & 2)
+- **Status:** resolved in `831301c` ("Fix wiring, deploy to Vercel, restyle UI").
 - **Broken:** the route is `@app.post("/analyze")`. Per current Vercel docs the `/api`
   prefix is **passed through** to the ASGI app (their example registers
   `@app.get("/api/...")`). With the `/api/*` rewrite, FastAPI would receive `/api/analyze`
@@ -51,6 +54,7 @@ production / on Vercel.
 ---
 
 ## Not bugs (observed, left alone per scope)
+_Update: `strip_fences()` is still kept as a fallback and is now covered by backend tests._
 - CORS middleware allows `http://localhost:5173`. In prod the frontend and API are
   same-origin, and the dev proxy is server-side, so CORS isn't exercised — harmless,
   pre-existing, untouched.
