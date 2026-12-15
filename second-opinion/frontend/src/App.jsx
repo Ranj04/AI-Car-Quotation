@@ -26,7 +26,8 @@ const ALLOWED_FILE_TYPES = new Set([
 
 function mediaTypeForFile(file) {
   if (ALLOWED_FILE_TYPES.has(file.type)) return file.type;
-  if (file.type) return null;
+  // Some browsers report no type, or a generic one, for PDFs and HEIC photos.
+  if (file.type && file.type !== "application/octet-stream") return null;
 
   const extensionTypes = {
     ".jpg": "image/jpeg",
@@ -93,6 +94,7 @@ export default function App() {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
     e.target.value = "";
+    setResult(null);
 
     if (file.size > MAX_FILE_BYTES) {
       setError("That file is over 3 MB. Please choose a smaller photo or PDF.");
