@@ -118,15 +118,15 @@ The endpoint is public, so it enforces caps before calling Gemini:
 | Status | When |
 |--------|------|
 | 400 | No input, invalid base64, empty file, or a `media_type` outside `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `image/heif`, `application/pdf` |
-| 413 | Text over 20,000 characters, or a file over 4 MB |
+| 413 | Text over 20,000 characters, or a file over 3 MB |
 | 429 | More than `RATE_LIMIT_PER_MINUTE` (default 10) or `RATE_LIMIT_PER_DAY` (default 100) requests from one IP; includes `Retry-After` |
 | 503 | `GEMINI_API_KEY` is not set, or Gemini is rate-limiting the key |
 | 502 | Gemini failed or returned invalid JSON |
 
 Errors return `{"detail": "<short message>"}`. The rate limit is kept in memory per
 server instance, so on Vercel it is a best-effort limit, not a hard quota. Set a spend or
-quota limit on the Gemini key as well. The frontend rejects uploads over 3 MB, since
-base64 adds about a third and Vercel caps request bodies at 4.5 MB.
+quota limit on the Gemini key as well. Files are capped at 3 MB (checked in the browser
+too), since base64 adds about a third and Vercel caps request bodies at 4.5 MB.
 
 ## Deploy (Vercel)
 

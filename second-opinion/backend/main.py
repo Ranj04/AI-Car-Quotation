@@ -21,7 +21,8 @@ load_dotenv()
 
 MODEL = "gemini-2.5-flash"
 MAX_TEXT_CHARS = 20_000
-MAX_FILE_BYTES = 4 * 1024 * 1024
+# 3 MiB: base64 adds ~33%, which keeps the request under Vercel's 4.5 MB body limit.
+MAX_FILE_BYTES = 3 * 1024 * 1024
 MAX_BASE64_CHARS = 4 * math.ceil(MAX_FILE_BYTES / 3)
 ALLOWED_MEDIA_TYPES = {
     "image/jpeg",
