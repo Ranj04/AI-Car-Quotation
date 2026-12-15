@@ -59,12 +59,15 @@ def test_oversized_base64_string_returns_413_without_decoding_or_gemini(client, 
     assert response.status_code == 413
 
 
-def test_oversized_decoded_file_returns_413_without_accessing_gemini(client, forbid_gemini):
+def test_oversized_decoded_file_returns_413_without_accessing_gemini(
+    client, forbid_gemini, monkeypatch
+):
     encoded = base64.b64encode(b"x" * (main.MAX_FILE_BYTES + 1)).decode()
+    # Let the string past the pre-decode length check so the decoded-size guard runs.
+    monkeypatch.setattr(main, "MAX_BASE64_CHARS", len(encoded))
 
     response = client.post("/api/analyze", json={"file_base64": encoded})
 
-    assert len(encoded) <= main.MAX_BASE64_CHARS
     assert response.status_code == 413
 
 
